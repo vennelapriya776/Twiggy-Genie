@@ -1,0 +1,63 @@
+﻿services:
+  - type: web
+    name: twiggy-genie-api
+    runtime: python
+    region: singapore
+    plan: free
+    rootDir: backend
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /health
+    envVars:
+      - key: DATABASE_URL
+        fromDatabase:
+          name: twiggy-genie-db
+          property: connectionString
+      - key: SECRET_KEY
+        generateValue: true
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: MCP_SERVER_URL
+        value: https://twiggy-genie-mcp.onrender.com/mcp
+      - key: FRONTEND_ORIGINS
+        value: https://twiggy-genie-frontend.onrender.com,http://localhost:5173,http://127.0.0.1:5173
+
+  - type: web
+    name: twiggy-genie-mcp
+    runtime: python
+    region: singapore
+    plan: free
+    rootDir: backend
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn app.mcp_server.server:app --host 0.0.0.0 --port $PORT
+    envVars:
+      - key: DATABASE_URL
+        fromDatabase:
+          name: twiggy-genie-db
+          property: connectionString
+      - key: SECRET_KEY
+        fromService:
+          type: web
+          name: twiggy-genie-api
+          envVarKey: SECRET_KEY
+      - key: GEMINI_API_KEY
+        fromService:
+          type: web
+          name: twiggy-genie-api
+          envVarKey: GEMINI_API_KEY
+
+  - type: web
+    name: twiggy-genie-frontend
+    runtime: static
+    region: singapore
+    rootDir: frontend
+    buildCommand: npm install && npm run build
+    staticPublishPath: dist
+    envVars:
+      - key: VITE_API_URL
+        value: https://twiggy-genie-api.onrender.com
+
+databases:
+  - name: twiggy-genie-db
+    plan: free
+    region: singapore
