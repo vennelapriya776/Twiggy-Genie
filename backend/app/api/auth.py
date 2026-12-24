@@ -24,6 +24,12 @@ from app.core.security import (
 
 router = APIRouter(prefix="/api", tags=["Authentication"])
 
+# Test locations for evaluation users only (city centres)
+EVAL_CITY_CENTRES = {
+    "bengaluru": (12.9716, 77.5946),
+    "hyderabad": (17.3850, 78.4867),
+}
+
 bearer_scheme = HTTPBearer(auto_error=False)
 
 
@@ -141,11 +147,18 @@ def create_eval_token(
     data: EvalTokenRequest,
     db: Session = Depends(get_db),
 ):
+    lat, lng = EVAL_CITY_CENTRES.get(
+        data.city.strip().lower(), (None, None)
+    )
+
     user = User(
         email=f"eval_{secrets.token_hex(12)}@twiggy.local",
         full_name="Evaluation User",
         hashed_password=hash_password(secrets.token_urlsafe(32)),
         city=data.city.strip(),
+        address=data.address or f"Evaluation Address, {data.city.strip()}",
+        latitude=data.latitude if data.latitude is not None else lat,
+        longitude=data.longitude if data.longitude is not None else lng,
         diet=data.diet,
         allergens=data.allergens,
         default_budget=data.budget,

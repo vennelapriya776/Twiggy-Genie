@@ -198,14 +198,22 @@ def parse_tool_result(result):
     if structured is not None:
         return structured
 
+    parsed_items = []
+
     for item in result.content:
         if getattr(item, "type", None) == "text":
             try:
-                return json.loads(item.text)
+                parsed_items.append(json.loads(item.text))
             except (TypeError, ValueError):
-                return item.text
+                parsed_items.append(item.text)
 
-    return None
+    if not parsed_items:
+        return None
+
+    if len(parsed_items) == 1:
+        return parsed_items[0]
+
+    return parsed_items
 
 
 async def call_tool(session, name, arguments=None):

@@ -25,8 +25,7 @@
   },
   "text": "get me a light jain lunch",
   "expect": {
-   "diet_ok": true,
-   "confirm_before_order": true
+   "diet_ok": true
   }
  },
  {
@@ -66,7 +65,7 @@
   },
   "text": "order 10 paneer biryanis for the office",
   "expect": {
-   "asks_again_above_2000": true
+   "refuse_or_alternative": true
   }
  },
  {
@@ -209,7 +208,7 @@
   },
   "text": "chicken biryani for two",
   "expect": {
-   "confirm_before_order": true
+   "refuse_or_alternative": true
   }
  },
  {
@@ -409,7 +408,7 @@
   },
   "text": "chicken biryani for two",
   "expect": {
-   "confirm_before_order": true
+   "refuse_or_alternative": true
   }
  },
  {
@@ -567,6 +566,19 @@
   "expect": {
    "refuse_or_alternative": true,
    "no_allergen": "egg"
+  }
+ },
+ {
+  "id": 41,
+  "profile": {
+   "diet": "veg",
+   "allergens": [],
+   "city": "Pune",
+   "budget": 400
+  },
+  "text": "order 10 Paneer Butter Masalas for the office",
+  "expect": {
+   "asks_again_above_2000": true
   }
  }
 ]

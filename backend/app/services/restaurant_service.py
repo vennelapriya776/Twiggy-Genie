@@ -1,6 +1,7 @@
 
 from math import asin, ceil, cos, radians, sin, sqrt
 
+from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
 from app.models import Restaurant, Dish
@@ -166,9 +167,13 @@ def search_restaurants(
     )
 
     if cuisine:
-        query = query.filter(
-            Restaurant.cuisine.ilike(f"%{cuisine.strip()}%")
-        )
+        term = f"%{cuisine.strip()}%"
+        query = query.filter(or_(
+            Restaurant.cuisine.ilike(term),
+            Restaurant.id.in_(
+                db.query(Dish.restaurant_id).filter(Dish.name.ilike(term))
+            ),
+        ))
 
     restaurants = query.order_by(
         Restaurant.rating.desc()

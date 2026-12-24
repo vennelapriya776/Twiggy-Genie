@@ -20,6 +20,7 @@ class AgentToolActivity(BaseModel):
     name: str
     arguments: dict
     status: str
+    error: str | None = None
 
 
 class AgentChatResponse(BaseModel):

@@ -130,6 +130,22 @@ class BearerAuthMiddleware:
 
 
 @mcp.tool()
+def get_user_profile() -> dict:
+    """Return the authenticated user's dietary profile for agent safety checks."""
+    db = SessionLocal()
+    try:
+        user = get_authenticated_user(db)
+        return {
+            "diet": user.diet,
+            "allergens": user.allergens or [],
+            "city": user.city,
+            "default_budget": user.default_budget,
+        }
+    finally:
+        db.close()
+
+
+@mcp.tool()
 def search_restaurants(
     cuisine: str | None = None,
     max_budget: float | None = None,

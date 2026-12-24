@@ -45,6 +45,9 @@ class EvalTokenRequest(BaseModel):
     allergens: list[str] = Field(default_factory=list)
     city: str = Field(min_length=2, max_length=100)
     budget: float = Field(default=500.0, gt=0)
+    address: str | None = None
+    latitude: float | None = None
+    longitude: float | None = None
 
 
 class EvalTokenResponse(BaseModel):

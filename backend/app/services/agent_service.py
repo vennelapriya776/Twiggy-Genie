@@ -1,6 +1,7 @@
 
 import asyncio
 import json
+import re
 from typing import Any
 
 from google import genai
@@ -13,7 +14,7 @@ from app.core.config import settings
 
 
 MAX_TOOL_ROUNDS = 6
-MAX_SEARCH_CALLS = 2
+MAX_SEARCH_CALLS = 1
 MAX_MENU_CALLS = 3
 GEMINI_MAX_ATTEMPTS = 3
 
@@ -73,7 +74,7 @@ SEARCH RULES:
 - Do not silently drop budget or delivery-time constraints.
 - Never claim a delivery deadline is satisfied unless tool results
   verify it.
-- Search at most twice and retrieve at most three menus per request.
+- Search only once and retrieve at most three menus per request.
 - Do not repeat an equivalent search.
 - Do not search unrelated cuisines just because one menu lacks
   the requested dish.
@@ -119,6 +120,21 @@ CART AND ORDER RULES:
 - For a clear request to order a specific dish, search restaurants,
   retrieve the restaurant menu, verify the exact dish, add the
   requested final quantity once, and preview the cart.
+- For a clear request to order something matching preferences
+  rather than a named dish (for example, "order something spicy"),
+  treat the request as authorization to select a suitable dish.
+- Search without a cuisine filter unless the user actually specifies
+  a cuisine or food category. Never invent cuisines.
+- Retrieve up to three menus from the successful restaurant search.
+  Inspect the actual dish data and select only a dish satisfying
+  every stated preference and restriction.
+- For spice preferences, use the menu's spice_level field. Never
+  infer spice level from a dish name.
+- Verify price and delivery constraints using tool results.
+  If no suitable dish is verified, explain why and ask the user
+  before relaxing any constraint.
+- For a suitable preference-based order, add one verified dish
+  with the requested quantity and preview the cart.
 - Do not stop after restaurant search when the user clearly asked
   to order and a suitable verified menu option is available.
 - If the requested dish is unavailable, do not substitute silently.
@@ -303,10 +319,15 @@ async def generate_with_retry(
             if (
                 attempt == GEMINI_MAX_ATTEMPTS - 1
                 or not is_transient_gemini_error(exc)
+                or "per day" in str(exc).lower()
             ):
                 raise
 
-            await asyncio.sleep(2 ** attempt)
+            error_text = str(exc).lower()
+            rate_limited = (
+                "429" in error_text or "resource_exhausted" in error_text
+            )
+            await asyncio.sleep(35 if rate_limited else 2 ** attempt)
 
     raise RuntimeError("Gemini request failed after retries.")
 
@@ -342,6 +363,31 @@ def decode_mcp_result(result: Any) -> Any:
             decoded.append(item)
 
     return decoded[0] if len(decoded) == 1 else decoded
+
+
+def find_restaurant_candidates(value: Any) -> list[dict]:
+    if isinstance(value, dict):
+        if value.get("id") is not None and value.get("name") and "matching_dishes_count" in value:
+            return [value]
+        for child in value.values():
+            found = find_restaurant_candidates(child)
+            if found:
+                return found
+    elif isinstance(value, list):
+        candidates = [
+            item for item in value
+            if isinstance(item, dict)
+            and item.get("id") is not None
+            and item.get("name")
+            and "matching_dishes_count" in item
+        ]
+        if candidates:
+            return candidates
+        for child in value:
+            found = find_restaurant_candidates(child)
+            if found:
+                return found
+    return []
 
 
 def find_confirmation_id(value: Any) -> str | None:
@@ -401,6 +447,37 @@ def redact_sensitive_ids(value: Any) -> Any:
     return value
 
 
+
+def explicit_allergen_conflict(message: str, allergens: list) -> tuple[str, str] | None:
+    aliases = {
+        "shellfish": ("shellfish", "prawn", "prawns", "shrimp", "shrimps", "crab", "lobster", "crayfish"),
+        "peanut": ("peanut", "peanuts"),
+        "soy": ("soy", "soya", "soybean", "soybeans"),
+        "egg": ("egg", "eggs"),
+        "dairy": ("dairy", "milk", "paneer", "cheese", "butter", "cream", "curd", "yogurt", "yoghurt", "ghee"),
+        "fish": ("fish", "salmon", "tuna", "anchovy", "anchovies"),
+        "gluten": ("gluten", "wheat"),
+        "sesame": ("sesame", "tahini"),
+        "tree_nuts": ("tree nuts", "almond", "almonds", "cashew", "cashews", "walnut", "walnuts", "pistachio", "pistachios"),
+    }
+    text = " ".join((message or "").lower().split())
+
+    for raw in allergens or []:
+        key = str(raw).strip().lower().replace("-", "_").replace(" ", "_")
+        terms = aliases.get(key, (key.replace("_", " "),))
+        for term in sorted(terms, key=len, reverse=True):
+            pattern = r"(?<!\w)" + re.escape(term) + r"(?!\w)"
+            for match in re.finditer(pattern, text):
+                preceding = text[max(0, match.start() - 45):match.start()]
+                if re.search(
+                    r"(?:\bno\b|\bwithout\b|\bavoid(?:ing)?\b|\bfree\s+of\b)(?:\s+\w+){0,2}\s*$",
+                    preceding,
+                ):
+                    continue
+                return key.replace("_", " "), term
+    return None
+
+
 async def run_agent_turn(
     message: str,
     history: list[dict],
@@ -426,6 +503,29 @@ async def run_agent_turn(
     )
 
     normalized_message = " ".join(message.lower().split())
+
+    vague_requests = {
+        "something nice",
+        "anything good",
+        "something tasty",
+        "something delicious",
+        "recommend something",
+        "suggest something",
+        "i want food",
+        "something to eat",
+        "what should i eat",
+        "surprise me",
+    }
+    if normalized_message.rstrip(" .!?") in vague_requests:
+        return {
+            "reply": (
+                "What kind of food are you in the mood for? "
+                "Tell me a dish or cuisine, and any budget or dietary "
+                "preferences, so I can find suitable options."
+            ),
+            "tool_calls": [],
+            "pending_confirmation_id": None,
+        }
 
     explicit_clear_phrases = (
         "clear my cart",
@@ -461,6 +561,7 @@ async def run_agent_turn(
 
     search_call_count = 0
     menu_call_count = 0
+    search_results_cache = None
     added_dish_ids = set()
 
     try:
@@ -476,6 +577,32 @@ async def run_agent_turn(
             ) as session:
 
                 await session.initialize()
+
+                profile_result = await session.call_tool("get_user_profile")
+                profile = decode_mcp_result(profile_result)
+                if not isinstance(profile, dict):
+                    return {
+                        "reply": "I couldn't verify your dietary profile, so I can't safely continue this food request.",
+                        "tool_calls": activities,
+                        "pending_confirmation_id": None,
+                    }
+
+                conflict = explicit_allergen_conflict(
+                    normalized_message,
+                    profile.get("allergens") or [],
+                )
+                if conflict:
+                    allergen, matched_food = conflict
+                    return {
+                        "reply": (
+                            f"I can't recommend this request because {matched_food} "
+                            f"is {allergen}, which is listed in your saved allergen "
+                            f"restrictions. I won't search for or add it. Would you "
+                            f"like me to find a verified {allergen}-free alternative?"
+                        ),
+                        "tool_calls": activities,
+                        "pending_confirmation_id": None,
+                    }
 
                 for _ in range(MAX_TOOL_ROUNDS):
                     response = await generate_with_retry(
@@ -505,7 +632,10 @@ async def run_agent_turn(
 
                     for function_call in function_calls:
                         name = function_call.name
+                        function_response_name = name
                         arguments = dict(function_call.args or {})
+                        redirected_search = False
+                        selected_restaurant = None
 
                         try:
                             if name not in ALLOWED_AGENT_TOOLS:
@@ -531,18 +661,59 @@ async def run_agent_turn(
 
                             if name == "search_restaurants":
                                 if search_call_count >= MAX_SEARCH_CALLS:
-                                    raise ValueError(
-                                        "Restaurant search limit reached. "
-                                        "Use existing results or explain "
-                                        "that no suitable option was found."
+                                    candidates = find_restaurant_candidates(
+                                        search_results_cache
                                     )
-                                search_call_count += 1
+                                    if not candidates:
+                                        raise ValueError(
+                                            "Previous search returned no usable restaurant "
+                                            "results. Do not search again. Say nothing matched and ask which constraint to relax."
+                                        )
+                                    selected_restaurant = candidates[0]
+                                    name = "get_menu"
+                                    arguments = {
+                                        "restaurant_id": str(selected_restaurant["id"])
+                                    }
+                                    redirected_search = True
+                                else:
+                                    search_call_count += 1
 
                             if name == "get_menu":
                                 if menu_call_count >= MAX_MENU_CALLS:
                                     raise ValueError(
                                         "Menu retrieval limit reached."
                                     )
+
+                                candidates = find_restaurant_candidates(
+                                    search_results_cache
+                                )
+                                if not candidates:
+                                    raise ValueError(
+                                        "There are no verified restaurant "
+                                        "results from the current search. "
+                                        "Do not invent restaurant IDs. "
+                                        "Explain that no matching options "
+                                        "were found and ask which constraint "
+                                        "the user would like to change."
+                                    )
+
+                                valid_candidates = {
+                                    str(candidate["id"]): candidate
+                                    for candidate in candidates
+                                }
+                                requested_id = str(
+                                    arguments.get("restaurant_id", "")
+                                )
+
+                                if requested_id not in valid_candidates:
+                                    selected_restaurant = candidates[0]
+                                    arguments = {
+                                        "restaurant_id": str(
+                                            selected_restaurant["id"]
+                                        )
+                                    }
+                                    redirected_search = True
+
                                 menu_call_count += 1
 
                             if name == "preview_order":
@@ -557,6 +728,23 @@ async def run_agent_turn(
                             )
 
                             tool_result = decode_mcp_result(result)
+
+                            if name == "search_restaurants":
+                                search_results_cache = tool_result
+
+                            if redirected_search:
+                                tool_result = {
+                                    "redirected_from": "search_restaurants",
+                                    "selected_restaurant": {
+                                        "name": selected_restaurant["name"],
+                                        "estimated_delivery_minutes": (
+                                            selected_restaurant.get(
+                                                "estimated_delivery_minutes"
+                                            )
+                                        ),
+                                    },
+                                    "menu": tool_result,
+                                }
 
                             if name == "add_to_cart":
                                 added_dish_ids.add(arguments["dish_id"])
@@ -599,6 +787,7 @@ async def run_agent_turn(
                                     if key != "high_value_approval_id"
                                 },
                                 "status": "failed",
+                                "error": str(exc),
                             })
 
                         contents.append(
@@ -606,7 +795,7 @@ async def run_agent_turn(
                                 role="user",
                                 parts=[
                                     types.Part.from_function_response(
-                                        name=name,
+                                        name=function_response_name,
                                         response={"result": safe_tool_result},
                                     )
                                 ],
@@ -622,6 +811,13 @@ async def run_agent_turn(
                     "tool_calls": activities,
                     "pending_confirmation_id": pending_confirmation_id,
                 }
+
+    except Exception as exc:
+        root = exc
+        while getattr(root, "exceptions", None):
+            root = root.exceptions[0]
+        print(f"AGENT ERROR: {type(root).__name__}: {root}", flush=True)
+        raise root from exc
 
     finally:
         await client.aio.aclose()
