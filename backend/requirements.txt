@@ -9,3 +9,4 @@ passlib[bcrypt]
 python-multipart
 mcp>=1.30,<2
 httpx
+google-genai
