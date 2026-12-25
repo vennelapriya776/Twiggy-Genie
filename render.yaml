@@ -1,4 +1,4 @@
-﻿services:
+services:
   - type: web
     name: twiggy-genie-api
     runtime: python
@@ -18,7 +18,7 @@
       - key: GEMINI_API_KEY
         sync: false
       - key: MCP_SERVER_URL
-        value: https://twiggy-genie-mcp.onrender.com/mcp
+        value: https://twiggy-genie-mcp-qt98.onrender.com/mcp
       - key: FRONTEND_ORIGINS
         value: https://twiggy-genie-frontend-kjxc.onrender.com,http://localhost:5173,http://127.0.0.1:5173
 
@@ -60,3 +60,4 @@ databases:
   - name: twiggy-genie-db
     plan: free
     region: singapore
+
