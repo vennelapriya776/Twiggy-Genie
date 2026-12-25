@@ -6,7 +6,7 @@
     plan: free
     rootDir: backend
     buildCommand: pip install -r requirements.txt
-    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    startCommand: python scripts/init_db.py && uvicorn app.main:app --host 0.0.0.0 --port $PORT
     healthCheckPath: /health
     envVars:
       - key: DATABASE_URL
@@ -20,7 +20,7 @@
       - key: MCP_SERVER_URL
         value: https://twiggy-genie-mcp.onrender.com/mcp
       - key: FRONTEND_ORIGINS
-        value: https://twiggy-genie-frontend.onrender.com,http://localhost:5173,http://127.0.0.1:5173
+        value: https://twiggy-genie-frontend-kjxc.onrender.com,http://localhost:5173,http://127.0.0.1:5173
 
   - type: web
     name: twiggy-genie-mcp
@@ -54,7 +54,7 @@
     staticPublishPath: dist
     envVars:
       - key: VITE_API_URL
-        value: https://twiggy-genie-api.onrender.com
+        value: https://twiggy-genie-api-yxzd.onrender.com
 
 databases:
   - name: twiggy-genie-db
